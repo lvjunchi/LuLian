@@ -6,7 +6,24 @@ export type LiftSet = {
   kind: "normal" | "warmup";
   done: boolean;
 };
-export type Exercise = { id: string; name: string; muscle: string; mode: Mode };
+export type ExercisePreferences = {
+  pinnedNote: string;
+  restSeconds: number | null;
+  weightStep: number;
+  favorite: boolean;
+};
+export const DEFAULT_EXERCISE_PREFERENCES: ExercisePreferences = {
+  pinnedNote: "",
+  restSeconds: null,
+  weightStep: 2.5,
+  favorite: false,
+};
+export type Exercise = {
+  id: string;
+  name: string;
+  muscle: string;
+  mode: Mode;
+} & ExercisePreferences;
 export type Entry = {
   id: string;
   exerciseId: string;
@@ -14,6 +31,11 @@ export type Entry = {
   mode: Mode;
   sets: LiftSet[];
   note: string;
+  pinnedNote: string;
+  instruction: string;
+  restSeconds: number | null;
+  weightStep: number;
+  sourceEntryId?: string;
 };
 export type Cardio = {
   id: string;
@@ -30,6 +52,8 @@ export type Workout = {
   exercises: Entry[];
   cardio: Cardio[];
   note: string;
+  instructions: string;
+  templateId?: string;
 };
 export type Template = {
   id: string;
@@ -38,7 +62,7 @@ export type Template = {
   note: string;
 };
 export type AppData = {
-  version: 1;
+  version: 2;
   exercises: Exercise[];
   templates: Template[];
   workouts: Workout[];
@@ -186,6 +210,10 @@ export function newEntry(exercise: Exercise): Entry {
     name: exercise.name,
     mode: exercise.mode,
     note: "",
+    pinnedNote: exercise.pinnedNote,
+    instruction: "",
+    restSeconds: exercise.restSeconds,
+    weightStep: exercise.weightStep,
     sets: [newSet(), newSet(), newSet()],
   };
 }
@@ -207,7 +235,11 @@ export function newWorkout(
     date: dayKey(),
     startedAt: Date.now(),
     endedAt: null,
-    exercises: freshEntries(entries),
+    exercises: freshEntries(entries).map((e) => {
+      const copy = { ...e, note: "" };
+      delete copy.sourceEntryId;
+      return copy;
+    }),
     cardio: cardio.map((c) => ({
       id: uid(),
       name: c.name,
@@ -215,28 +247,8 @@ export function newWorkout(
       distance: "",
     })),
     note: "",
+    instructions: "",
   };
-}
-export function previousEntry(
-  workouts: Workout[],
-  entry: Entry,
-  date: string,
-  excludeId?: string,
-) {
-  for (const w of [...workouts]
-    .filter((w) => w.id !== excludeId && w.date <= date)
-    .sort(
-      (a, b) => b.date.localeCompare(a.date) || b.startedAt - a.startedAt,
-    )) {
-    const e = w.exercises.find(
-      (e) =>
-        e.exerciseId === entry.exerciseId &&
-        e.mode === entry.mode &&
-        e.sets.some((s) => s.done),
-    );
-    if (e) return { date: w.date, entry: e };
-  }
-  return null;
 }
 export function initialData(): AppData {
   const groups: [string, string[]][] = [
@@ -260,9 +272,10 @@ export function initialData(): AppData {
     ["核心", ["卷腹", "悬垂举腿"]],
   ];
   return {
-    version: 1,
+    version: 2,
     exercises: groups.flatMap(([muscle, names]) =>
       names.map((name, i) => ({
+        ...DEFAULT_EXERCISE_PREFERENCES,
         id: `${muscle}-${i}`,
         name,
         muscle,
@@ -303,6 +316,17 @@ export function validateData(input: unknown): AppData {
     Number.isFinite(v) &&
     v >= 0 &&
     v <= 8640000000000000;
+  const seconds = (v: unknown) =>
+    v === null ||
+    (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 3600);
+  const preferences = (e: Record<string, unknown>) => {
+    if (
+      !str(e.pinnedNote) ||
+      !seconds(e.restSeconds) ||
+      ![0.5, 1, 2.5, 5].includes(e.weightStep as number)
+    )
+      fail();
+  };
   const mode = (v: unknown) =>
     ["weight", "bodyweight", "assisted"].includes(String(v));
   const array = (v: unknown, check: (v: Record<string, unknown>) => void) => {
@@ -323,6 +347,13 @@ export function validateData(input: unknown): AppData {
         !e.name.trim() ||
         !mode(e.mode) ||
         !str(e.note)
+      )
+        fail();
+      preferences(e);
+      if (
+        !str(e.instruction) ||
+        (e.sourceEntryId !== undefined &&
+          (!str(e.sourceEntryId, 100) || !e.sourceEntryId))
       )
         fail();
       array(e.sets, (s) => {
@@ -348,6 +379,11 @@ export function validateData(input: unknown): AppData {
     )
       fail();
     if (
+      !str(w.instructions) ||
+      (w.templateId !== undefined && (!str(w.templateId, 100) || !w.templateId))
+    )
+      fail();
+    if (
       history
         ? !finite(w.endedAt) || (w.endedAt as number) < (w.startedAt as number)
         : w.endedAt !== null
@@ -365,8 +401,45 @@ export function validateData(input: unknown): AppData {
     });
     if (history && !hasActivity(w as unknown as Workout)) fail();
   };
-  const d = obj(input);
-  if (d.version !== 1) fail();
+  const d = structuredClone(obj(input));
+  if (d.version !== 1 && d.version !== 2) fail();
+  const legacy = d.version === 1;
+  if (legacy) {
+    // Old notes stay in their original scope; never infer pinned notes or template links.
+    if (Array.isArray(d.exercises))
+      d.exercises.forEach((value) => {
+        const e = obj(value);
+        for (const [key, fallback] of Object.entries(
+          DEFAULT_EXERCISE_PREFERENCES,
+        ))
+          if (e[key] === undefined) e[key] = fallback;
+      });
+    const migrateEntries = (value: unknown) => {
+      if (Array.isArray(value))
+        value.forEach((item) => {
+          const e = obj(item);
+          for (const [key, fallback] of Object.entries({
+            pinnedNote: "",
+            instruction: "",
+            restSeconds: null,
+            weightStep: 2.5,
+          }))
+            if (e[key] === undefined) e[key] = fallback;
+        });
+    };
+    if (Array.isArray(d.templates))
+      d.templates.forEach((value) => migrateEntries(obj(value).exercises));
+    const records = [
+      ...(Array.isArray(d.workouts) ? d.workouts : []),
+      ...(d.draft ? [d.draft] : []),
+    ];
+    records.forEach((value) => {
+      const w = obj(value);
+      if (w.instructions === undefined) w.instructions = "";
+      migrateEntries(w.exercises);
+    });
+    d.version = 2;
+  }
   array(d.exercises, (e) => {
     if (
       !str(e.name, 100) ||
@@ -375,6 +448,8 @@ export function validateData(input: unknown): AppData {
       !mode(e.mode)
     )
       fail();
+    preferences(e);
+    if (typeof e.favorite !== "boolean") fail();
   });
   array(d.templates, (t) => {
     if (!str(t.name, 100) || !t.name.trim() || !str(t.note)) fail();
@@ -395,6 +470,7 @@ export function validateData(input: unknown): AppData {
   )
     fail();
   if (d.restUntil !== null && !finite(d.restUntil)) fail();
+  if (!legacy && d.backup === undefined) fail();
   const backup =
     d.backup === undefined
       ? {
@@ -458,6 +534,9 @@ export function exportCSV(data: AppData) {
       "距离km",
       "动作备注",
       "训练备注",
+      "固定说明",
+      "模板动作提示",
+      "训练计划提示",
     ],
   ];
   for (const w of [...data.workouts].sort((a, b) =>
@@ -484,6 +563,9 @@ export function exportCSV(data: AppData) {
           "",
           e.note,
           w.note,
+          e.pinnedNote,
+          e.instruction,
+          w.instructions,
         ]),
       );
     for (const c of w.cardio)
@@ -502,6 +584,9 @@ export function exportCSV(data: AppData) {
         c.distance,
         "",
         w.note,
+        "",
+        "",
+        w.instructions,
       ]);
   }
   const cell = (v: unknown) => {

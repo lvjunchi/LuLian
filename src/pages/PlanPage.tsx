@@ -1,4 +1,4 @@
-import type { AppData, Entry } from "../domain";
+import type { AppData, Entry, Workout } from "../domain";
 import { newEntry, newWorkout } from "../domain";
 import { Empty, Icon } from "../components";
 import type { Editor } from "../components";
@@ -6,7 +6,13 @@ import type { Editor } from "../components";
 type Props = {
   data: AppData;
   update: (fn: (data: AppData) => AppData) => void;
-  start: (name: string, entries?: Entry[], note?: string) => void;
+  start: (
+    name: string,
+    entries?: Entry[],
+    note?: string,
+    cardio?: Workout["cardio"],
+    templateId?: string,
+  ) => void;
   setEditor: (editor: Editor) => void;
 };
 export default function PlanPage({ data, update, start, setEditor }: Props) {
@@ -42,7 +48,7 @@ export default function PlanPage({ data, update, start, setEditor }: Props) {
             <div className="plan-actions">
               <button
                 className="primary compact"
-                onClick={() => start(t.name, t.exercises, t.note)}
+                onClick={() => start(t.name, t.exercises, t.note, [], t.id)}
               >
                 开始训练
                 <Icon name="arrow" size={16} />

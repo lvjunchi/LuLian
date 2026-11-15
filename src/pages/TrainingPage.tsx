@@ -1,13 +1,21 @@
-import type { AppData, Entry } from "../domain";
+import type { AppData, Entry, Workout } from "../domain";
 import { doneCount, volume, weekSummary } from "../domain";
-import { Empty, Icon, WorkEditor, fmt } from "../components";
+import { Empty, Icon, fmt } from "../components";
+import { WorkEditor } from "../WorkoutEditor";
 import { WorkoutTimer } from "../timers";
 import type { Tab } from "../components";
 
 type Props = {
   data: AppData;
   update: (fn: (data: AppData) => AppData) => void;
-  start: (name: string, entries?: Entry[], note?: string) => void;
+  start: (
+    name: string,
+    entries?: Entry[],
+    note?: string,
+    cardio?: Workout["cardio"],
+    templateId?: string,
+  ) => void;
+  onPreferences: (id: string) => void;
   finish: () => void;
   notify: (s: string) => void;
   setPicker: (p: { target: "draft" | "editor"; replace?: string }) => void;
@@ -19,6 +27,7 @@ export default function TrainingPage({
   update,
   start,
   finish,
+  onPreferences,
   notify,
   setPicker,
   setTab,
@@ -45,10 +54,11 @@ export default function TrainingPage({
             onChange={(w) => update((d) => ({ ...d, draft: w }))}
             onPick={(replace) => setPicker({ target: "draft", replace })}
             restSeconds={data.settings.restSeconds}
-            onRest={() =>
+            onPreferences={onPreferences}
+            onRest={(seconds) =>
               update((d) => ({
                 ...d,
-                restUntil: Date.now() + d.settings.restSeconds * 1000,
+                restUntil: seconds > 0 ? Date.now() + seconds * 1000 : null,
               }))
             }
             notify={notify}
@@ -139,7 +149,7 @@ export default function TrainingPage({
                 <button
                   className="card template-card"
                   key={t.id}
-                  onClick={() => start(t.name, t.exercises, t.note)}
+                  onClick={() => start(t.name, t.exercises, t.note, [], t.id)}
                 >
                   <span className="template-icon">
                     <Icon name="train" />

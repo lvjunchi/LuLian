@@ -19,9 +19,7 @@ import {
   dayKey,
   doneCount,
   exportCSV,
-  freshEntries,
   newEntry,
-  newWorkout,
   numberOK,
   parseBackup,
   uid,
@@ -34,9 +32,18 @@ import {
   Icon,
   Modal,
   NoticeContext,
-  WorkEditor,
   download,
 } from "./components";
+import { WorkEditor } from "./WorkoutEditor";
+import { ExercisePreferencesEditor, TemplateUpdateDialog } from "./training-ui";
+import {
+  applyPreferences,
+  recentExerciseIds,
+  startFromEntries,
+  templateChanges,
+  templateValues,
+  workoutTemplate,
+} from "./training";
 import { createAutosaver } from "./autosave";
 import { RestTimer } from "./timers";
 import OfflineAccess from "./OfflineAccess";
@@ -70,6 +77,12 @@ export default function App() {
   const [pendingBackup, setPendingBackup] = useState<AppData | null>(null);
   const [backupDownloaded, setBackupDownloaded] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const [preferencesId, setPreferencesId] = useState("");
+  const [pendingTemplate, setPendingTemplate] = useState<{
+    workoutId: string;
+    templateId: string;
+  } | null>(null);
   const [autosave] = useState(() => createAutosaver(saveData));
   const generation = useRef(0);
   const lastSaved = useRef<AppData | null>(null);
@@ -220,6 +233,7 @@ export default function App() {
     entries: Entry[] = [],
     note = "",
     cardio: Cardio[] = [],
+    templateId?: string,
   ) => {
     if (draft) {
       setTab("train");
@@ -228,7 +242,7 @@ export default function App() {
     }
     update((d) => ({
       ...d,
-      draft: { ...newWorkout(name, entries, cardio), note },
+      draft: startFromEntries(d, name, entries, note, cardio, templateId),
       restUntil: null,
     }));
     setTab("train");
@@ -277,17 +291,73 @@ export default function App() {
     }
     setPicker(null);
   };
-  const saveTemplate = (w: Workout, templateId = uid()) => {
+  const openEditor = (next: Editor) => {
+    setEditor(
+      next.kind === "template"
+        ? {
+            ...next,
+            workout: {
+              ...next.workout,
+              exercises: next.workout.exercises.map((entry) => {
+                const exercise = data.exercises.find(
+                  (e) => e.id === entry.exerciseId && e.mode === entry.mode,
+                );
+                return exercise ? applyPreferences(entry, exercise) : entry;
+              }),
+            },
+          }
+        : next,
+    );
+  };
+  const savePreferences = (exercise: Exercise) => {
+    update((d) => ({
+      ...d,
+      exercises: d.exercises.map((e) => (e.id === exercise.id ? exercise : e)),
+      draft: d.draft
+        ? {
+            ...d.draft,
+            exercises: d.draft.exercises.map((e) =>
+              e.exerciseId === exercise.id && e.mode === exercise.mode
+                ? applyPreferences(e, exercise)
+                : e,
+            ),
+          }
+        : null,
+    }));
+    setEditor((value) =>
+      value?.kind === "template"
+        ? {
+            ...value,
+            workout: {
+              ...value.workout,
+              exercises: value.workout.exercises.map((e) =>
+                e.exerciseId === exercise.id && e.mode === exercise.mode
+                  ? applyPreferences(e, exercise)
+                  : e,
+              ),
+            },
+          }
+        : value,
+    );
+    setPreferencesId("");
+    notify("动作偏好已保存");
+  };
+  const saveTemplate = (w: Workout, templateId = uid(), fromEditor = false) => {
     if (!w.exercises.length) {
       notify("训练模板需要至少一个力量动作");
       return;
     }
-    const t: Template = {
-      id: templateId,
-      name: w.name.trim(),
-      exercises: freshEntries(w.exercises),
-      note: w.note,
-    };
+    const t: Template = fromEditor
+      ? {
+          id: templateId,
+          name: w.name.trim(),
+          exercises: w.exercises.map((e) => ({
+            ...e,
+            sets: e.sets.map((s) => ({ ...s, done: false })),
+          })),
+          note: w.note,
+        }
+      : workoutTemplate(w, templateId);
     update((d) => ({
       ...d,
       templates: d.templates.some((v) => v.id === t.id)
@@ -308,7 +378,21 @@ export default function App() {
         notify("请至少添加一个动作");
         return;
       }
-      saveTemplate(w, editor.templateId);
+      if (
+        w.exercises.some((e) =>
+          e.sets.some(
+            (s) =>
+              (s.reps !== "" && !numberOK(s.reps, true, true)) ||
+              (e.mode !== "bodyweight" &&
+                s.weight !== "" &&
+                !numberOK(s.weight)),
+          ),
+        )
+      ) {
+        notify("模板目标需要有效重量和正整数次数，也可以留空");
+        return;
+      }
+      saveTemplate(w, editor.templateId, true);
     } else {
       const error = workoutError(w);
       if (error) {
@@ -347,8 +431,8 @@ export default function App() {
     }
     setEditor(null);
   };
-  const finish = () => {
-    if (!draft) return;
+  const finish = async () => {
+    if (!draft || finishing) return;
     const error = workoutError(draft);
     if (error) {
       notify(error);
@@ -365,20 +449,39 @@ export default function App() {
     )
       return;
     const ended = { ...draft, name: draft.name.trim(), endedAt: Date.now() };
-    update((d) => ({
-      ...d,
-      workouts: [...d.workouts, ended],
+    const next: AppData = {
+      ...data,
+      workouts: [...data.workouts, ended],
       draft: null,
       restUntil: null,
       backup: {
-        ...d.backup,
-        workoutsSinceExport: d.backup.workoutsSinceExport + 1,
+        ...data.backup,
+        workoutsSinceExport: data.backup.workoutsSinceExport + 1,
       },
-    }));
-    setTab("history");
-    setDetailId(ended.id);
-    notify("训练完成，每一组都算数。");
-    window.scrollTo(0, 0);
+    };
+    setFinishing(true);
+    generation.current++;
+    setSaveStatus("正在保存…");
+    try {
+      await autosave.flush();
+      await saveData(next);
+      lastSaved.current = next;
+      lastRequested.current = next;
+      setData(next);
+      setSaveStatus("已保存到本机");
+      setTab("history");
+      setDetailId(ended.id);
+      const source = next.templates.find((t) => t.id === ended.templateId);
+      if (source && templateChanges(source, ended).changed)
+        setPendingTemplate({ workoutId: ended.id, templateId: source.id });
+      notify("训练完成，每一组都算数。");
+      window.scrollTo(0, 0);
+    } catch {
+      setSaveStatus("保存失败 · 请立即导出备份");
+      notify("训练未能保存，草稿已保留，请先导出备份再重试");
+    } finally {
+      setFinishing(false);
+    }
   };
   const pageTitle = {
     train: "今天，也为自己练一练",
@@ -387,6 +490,13 @@ export default function App() {
     chart: "慢慢来，你一直在进步",
   }[tab];
   const reminder = backupReminder(data);
+  const preferenceExercise = data.exercises.find((e) => e.id === preferencesId);
+  const updateTemplate = data.templates.find(
+    (t) => t.id === pendingTemplate?.templateId,
+  );
+  const updateWorkout = data.workouts.find(
+    (w) => w.id === pendingTemplate?.workoutId,
+  );
   return (
     <NoticeContext.Provider value={toast}>
       <div className="app-shell">
@@ -474,6 +584,7 @@ export default function App() {
               update={update}
               start={start}
               finish={finish}
+              onPreferences={setPreferencesId}
               notify={notify}
               setPicker={setPicker}
               setTab={setTab}
@@ -485,7 +596,7 @@ export default function App() {
               data={data}
               update={update}
               start={start}
-              setEditor={setEditor}
+              setEditor={openEditor}
             />
           )}
           {tab === "history" && (
@@ -497,7 +608,14 @@ export default function App() {
               setDetailId={setDetailId}
               start={start}
               saveTemplate={saveTemplate}
-              setEditor={setEditor}
+              setEditor={openEditor}
+              onTemplateUpdate={(w) => {
+                if (w.templateId)
+                  setPendingTemplate({
+                    workoutId: w.id,
+                    templateId: w.templateId,
+                  });
+              }}
               update={update}
             />
           )}
@@ -571,7 +689,7 @@ export default function App() {
                   <h3>鹿角虫的鹿练</h3>
                   <p>记下每一组，看见每一步。</p>
                 </div>
-                <span className="pill">v0.2</span>
+                <span className="pill">v0.3</span>
               </div>
               <label>
                 默认组间休息
@@ -699,7 +817,10 @@ export default function App() {
                   setEditor((v) => (v ? { ...v, workout: w } : v))
                 }
                 onPick={(replace) => setPicker({ target: "editor", replace })}
-                restSeconds={0}
+                restSeconds={data.settings.restSeconds}
+                onPreferences={
+                  editor.kind === "template" ? setPreferencesId : undefined
+                }
                 onRest={() => {}}
                 notify={notify}
               />
@@ -730,6 +851,48 @@ export default function App() {
             onChoose={(e) => pickExercise(e)}
             onCreate={(e) => pickExercise(e, true)}
             onClose={() => setPicker(null)}
+            recentIds={recentExerciseIds(data.workouts)}
+            onToggleFavorite={(id) =>
+              update((d) => ({
+                ...d,
+                exercises: d.exercises.map((e) =>
+                  e.id === id ? { ...e, favorite: !e.favorite } : e,
+                ),
+              }))
+            }
+          />
+        )}
+        {preferenceExercise && (
+          <ExercisePreferencesEditor
+            key={preferenceExercise.id}
+            exercise={preferenceExercise}
+            onSave={savePreferences}
+            onClose={() => setPreferencesId("")}
+          />
+        )}
+        {updateTemplate && updateWorkout && (
+          <TemplateUpdateDialog
+            template={updateTemplate}
+            workout={updateWorkout}
+            onClose={() => setPendingTemplate(null)}
+            onApply={(choice) => {
+              const next =
+                choice === "values"
+                  ? templateValues(updateTemplate, updateWorkout)
+                  : workoutTemplate(
+                      updateWorkout,
+                      updateTemplate.id,
+                      updateTemplate,
+                    );
+              update((d) => ({
+                ...d,
+                templates: d.templates.map((t) =>
+                  t.id === next.id ? next : t,
+                ),
+              }));
+              setPendingTemplate(null);
+              notify("原模板已更新，训练历史保持独立");
+            }}
           />
         )}
         {bodyForm && (
@@ -782,6 +945,13 @@ export default function App() {
                 保存体重
               </button>
             </form>
+          </Modal>
+        )}
+        {finishing && (
+          <Modal title="正在保存训练" closable={false} onClose={() => {}}>
+            <div className="sheet-body">
+              <p>正在将本次记录保存到这台设备…</p>
+            </div>
           </Modal>
         )}
         {pendingBackup && (

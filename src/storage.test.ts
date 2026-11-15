@@ -26,7 +26,7 @@ test("rapid autosaves are serialized and capture the input at save time", async 
 });
 test("invalid persisted data is reported and a valid backup can restore it", async () => {
   const data = initialData();
-  await saveData({ ...data, version: 2 } as unknown as typeof data);
+  await saveData({ ...data, version: 3 } as unknown as typeof data);
   await assert.rejects(loadData());
   await saveData(data);
   assert.deepEqual(await loadData(), data);

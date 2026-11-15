@@ -12,7 +12,6 @@ import {
   newEntry,
   newWorkout,
   parseBackup,
-  previousEntry,
   validDate,
   volume,
   weekSummary,
@@ -56,34 +55,6 @@ test("reusing training makes independent sets and resets every completion flag",
   clone[0].sets[0].weight = "99";
   assert.equal(workout.exercises[0].sets[0].weight, "20");
 });
-test("history references the latest completed entry on or before the training date", () => {
-  const { workout } = fixture();
-  const older = {
-    ...structuredClone(workout),
-    id: "older",
-    date: "2026-01-01",
-  };
-  const newer = {
-    ...structuredClone(workout),
-    id: "newer",
-    date: "2026-01-03",
-  };
-  const planned = {
-    ...structuredClone(workout),
-    id: "empty",
-    date: "2026-01-02",
-    exercises: freshEntries(workout.exercises),
-  };
-  assert.equal(
-    previousEntry([newer, older, planned], workout.exercises[0], "2026-01-02")
-      ?.date,
-    older.date,
-  );
-  assert.equal(
-    previousEntry([older], workout.exercises[0], "2026-01-02", older.id),
-    null,
-  );
-});
 test("finish requires actual activity and valid input without rejecting zero load", () => {
   const { workout } = fixture();
   workout.exercises[0].sets.forEach((s) => {
@@ -124,7 +95,7 @@ test("invalid backups are rejected before replacing existing data", () => {
   const original = structuredClone(data);
   const corruptions = [
     (d: AppData) => {
-      (d as { version: number }).version = 2;
+      (d as { version: number }).version = 3;
     },
     (d: AppData) => {
       d.workouts[0].exercises[0].sets[1].weight = "-20";
@@ -224,6 +195,7 @@ test("legacy data without reminder metadata is read without losing training reco
   data.workouts = [{ ...workout, endedAt: workout.startedAt + 1000 }];
   const legacy = structuredClone(data) as Partial<AppData>;
   delete legacy.backup;
+  (legacy as { version: number }).version = 1;
   const restored = validateData(legacy);
   assert.deepEqual(restored.workouts, data.workouts);
   assert.deepEqual(restored.backup, {

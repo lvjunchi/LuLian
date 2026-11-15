@@ -2,6 +2,7 @@ import type { AppData, Cardio, Entry, Workout } from "../domain";
 import { dayKey, doneCount, volume, newWorkout } from "../domain";
 import { Calendar, Empty, Icon, fmt, shortDate } from "../components";
 import type { Editor } from "../components";
+import { WorkoutProgress } from "../training-ui";
 
 type Props = {
   data: AppData;
@@ -14,10 +15,12 @@ type Props = {
     entries?: Entry[],
     note?: string,
     cardio?: Cardio[],
+    templateId?: string,
   ) => void;
   saveTemplate: (w: Workout) => void;
   setEditor: (editor: Editor) => void;
   update: (fn: (data: AppData) => AppData) => void;
+  onTemplateUpdate: (workout: Workout) => void;
 };
 export default function HistoryPage({
   data,
@@ -29,6 +32,7 @@ export default function HistoryPage({
   saveTemplate,
   setEditor,
   update,
+  onTemplateUpdate,
 }: Props) {
   const detail = data.workouts.find((w) => w.id === detailId);
   const sorted = [...data.workouts].sort(
@@ -74,8 +78,9 @@ export default function HistoryPage({
                   start(
                     detail.name,
                     detail.exercises,
-                    detail.note,
+                    detail.instructions,
                     detail.cardio,
+                    detail.templateId,
                   )
                 }
               >
@@ -108,11 +113,32 @@ export default function HistoryPage({
                 编辑
               </button>
             </div>
-            {detail.note && <p className="detail-note">{detail.note}</p>}
+            {detail.templateId &&
+              data.templates.some((t) => t.id === detail.templateId) && (
+                <button
+                  className="text-btn"
+                  onClick={() => onTemplateUpdate(detail)}
+                >
+                  查看与原模板的差异
+                </button>
+              )}
+            {detail.instructions && (
+              <p className="detail-note">计划提示：{detail.instructions}</p>
+            )}
+            {detail.note && (
+              <p className="detail-note">当次感受：{detail.note}</p>
+            )}
           </section>
+          <WorkoutProgress workout={detail} history={data.workouts} />
           {detail.exercises.map((e) => (
             <section className="card history-exercise" key={e.id}>
               <h3>{e.name}</h3>
+              {e.pinnedNote && (
+                <p className="detail-note">当时的固定说明：{e.pinnedNote}</p>
+              )}
+              {e.instruction && (
+                <p className="detail-note">模板提示：{e.instruction}</p>
+              )}
               <p className="muted small">
                 {e.mode === "bodyweight"
                   ? "自重次数"
@@ -135,7 +161,7 @@ export default function HistoryPage({
                   </span>
                 </div>
               ))}
-              {e.note && <p className="detail-note">{e.note}</p>}
+              {e.note && <p className="detail-note">当次备注：{e.note}</p>}
             </section>
           ))}
           {detail.cardio.map((c) => (

@@ -1,14 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { Entry, Exercise, LiftSet, Mode, Workout } from "./domain";
-import {
-  adjustNumber,
-  dayKey,
-  newSet,
-  previousEntry,
-  validSet,
-  uid,
-} from "./domain";
+import type { Exercise, Mode, Workout } from "./domain";
+import { dayKey, uid, DEFAULT_EXERCISE_PREFERENCES } from "./domain";
 
 export type Tab = "train" | "plan" | "history" | "chart";
 export type Editor = {
@@ -83,11 +76,13 @@ export function Modal({
   children,
   onClose,
   wide = false,
+  closable = true,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  closable?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const notice = useContext(NoticeContext);
@@ -110,9 +105,11 @@ export function Modal({
     >
       <div className="sheet-head">
         <h2>{title}</h2>
-        <button className="icon-btn" onClick={onClose} aria-label="关闭">
-          <Icon name="close" />
-        </button>
+        {closable && (
+          <button className="icon-btn" onClick={onClose} aria-label="关闭">
+            <Icon name="close" />
+          </button>
+        )}
       </div>
       {children}
       {notice && (
@@ -145,488 +142,40 @@ export function Empty({
     </div>
   );
 }
-function SetNumber({
-  label,
-  value,
-  step,
-  minimum = 0,
-  onChange,
-  notify,
-}: {
-  label: string;
-  value: string;
-  step: number;
-  minimum?: number;
-  onChange: (value: string) => void;
-  notify: (message: string) => void;
-}) {
-  const adjust = (delta: number) => {
-    const next = adjustNumber(value, delta, minimum);
-    if (next === null) notify("请先输入有效数字，再使用微调");
-    else onChange(next);
-  };
-  return (
-    <div className="set-number">
-      <input
-        aria-label={label}
-        inputMode={minimum ? "numeric" : "decimal"}
-        autoComplete="off"
-        type="text"
-        maxLength={minimum ? 5 : 8}
-        value={value}
-        placeholder="—"
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <div className="number-steps">
-        <button
-          type="button"
-          aria-label={`${label}减少${step}`}
-          onClick={() => adjust(-step)}
-        >
-          −
-        </button>
-        <button
-          type="button"
-          aria-label={`${label}增加${step}`}
-          onClick={() => adjust(step)}
-        >
-          ＋
-        </button>
-      </div>
-    </div>
-  );
-}
-export function WorkEditor({
-  workout: w,
-  onChange,
-  history,
-  template = false,
-  onPick,
-  restSeconds,
-  onRest,
-  notify,
-}: {
-  workout: Workout;
-  onChange: (w: Workout) => void;
-  history: Workout[];
-  template?: boolean;
-  onPick: (replace?: string) => void;
-  restSeconds: number;
-  onRest: () => void;
-  notify: (s: string) => void;
-}) {
-  const [weightStep, setWeightStep] = useState(2.5);
-  const changeEntry = (id: string, fn: (e: Entry) => Entry) =>
-    onChange({
-      ...w,
-      exercises: w.exercises.map((e) => (e.id === id ? fn(e) : e)),
-    });
-  const changeSet = (id: string, sid: string, values: Partial<LiftSet>) =>
-    changeEntry(id, (e) => ({
-      ...e,
-      sets: e.sets.map((s) => (s.id === sid ? { ...s, ...values } : s)),
-    }));
-  return (
-    <div className="work-editor">
-      <div className="card workout-meta">
-        <label>
-          训练名称
-          <input
-            value={w.name}
-            maxLength={100}
-            onChange={(e) => onChange({ ...w, name: e.target.value })}
-            placeholder="例如：胸肩三头"
-          />
-        </label>
-        {!template && (
-          <label>
-            训练日期
-            <input
-              type="date"
-              value={w.date}
-              max={dayKey()}
-              onChange={(e) => onChange({ ...w, date: e.target.value })}
-            />
-          </label>
-        )}
-      </div>
-      <div className="record-tools">
-        <label>
-          重量微调步长
-          <select
-            value={weightStep}
-            onChange={(e) => setWeightStep(Number(e.target.value))}
-          >
-            {[0.5, 1, 2.5, 5].map((step) => (
-              <option key={step} value={step}>
-                {step} kg
-              </option>
-            ))}
-          </select>
-        </label>
-        <span>次数每次微调 1 次</span>
-      </div>
-      {w.exercises.map((entry, index) => {
-        const previous = previousEntry(history, entry, w.date, w.id);
-        return (
-          <section className="card exercise" key={entry.id}>
-            <div className="exercise-title">
-              <span className="exercise-index">
-                {String(index + 1).padStart(2, "0")}
-              </span>
-              <div>
-                <h3>{entry.name}</h3>
-                <small>
-                  {entry.mode === "bodyweight"
-                    ? "自重 · 记录次数"
-                    : entry.mode === "assisted"
-                      ? "辅助重量 kg · 越小辅助越少"
-                      : "外部负重 kg"}
-                </small>
-              </div>
-            </div>
-            <div className="exercise-tools">
-              <button onClick={() => onPick(entry.id)}>替换</button>
-              <button
-                aria-label={`上移动作${entry.name}`}
-                disabled={index === 0}
-                onClick={() => {
-                  const entries = [...w.exercises];
-                  [entries[index - 1], entries[index]] = [
-                    entries[index],
-                    entries[index - 1],
-                  ];
-                  onChange({ ...w, exercises: entries });
-                }}
-              >
-                ↑ 上移
-              </button>
-              <button
-                disabled={index === w.exercises.length - 1}
-                onClick={() => {
-                  const entries = [...w.exercises];
-                  [entries[index], entries[index + 1]] = [
-                    entries[index + 1],
-                    entries[index],
-                  ];
-                  onChange({ ...w, exercises: entries });
-                }}
-              >
-                ↓ 下移
-              </button>
-              <button
-                className="danger-text"
-                onClick={() => {
-                  if (
-                    !entry.sets.some((s) => s.done) ||
-                    confirm(`移除「${entry.name}」及其已完成记录？`)
-                  )
-                    onChange({
-                      ...w,
-                      exercises: w.exercises.filter((e) => e.id !== entry.id),
-                    });
-                }}
-              >
-                移除
-              </button>
-            </div>
-            {!template && (
-              <div className="previous">
-                <span>
-                  {previous
-                    ? `上次 ${shortDate(previous.date)} · ${previous.entry.sets
-                        .filter((s) => s.done)
-                        .map(
-                          (s) =>
-                            `${s.kind === "warmup" ? "热身 " : ""}${entry.mode === "bodyweight" ? "" : `${s.weight}×`}${s.reps}`,
-                        )
-                        .join(" / ")}`
-                    : "第一次记录这个动作，从今天开始积累"}
-                </span>
-                {previous && (
-                  <button
-                    onClick={() => {
-                      if (
-                        confirm(
-                          "带入上次已完成的组？将替换当前动作各组，完成状态会重置。",
-                        )
-                      )
-                        changeEntry(entry.id, (e) => ({
-                          ...e,
-                          sets: previous.entry.sets
-                            .filter((s) => s.done)
-                            .map((s) => newSet(s)),
-                        }));
-                    }}
-                  >
-                    带入上次
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="set-head">
-              <span>组 / 类型</span>
-              <span>{entry.mode === "assisted" ? "辅助 kg" : "重量 kg"}</span>
-              <span>次数</span>
-              <span>{template ? "目标" : "完成"}</span>
-            </div>
-            {entry.sets.map((set, i) => (
-              <div
-                className={`set-row ${set.done ? "completed" : ""}`}
-                key={set.id}
-              >
-                <div className="set-index">
-                  <button
-                    className={`set-kind ${set.kind}`}
-                    title="点击切换热身组或正式组"
-                    aria-label={`第${i + 1}组，${set.kind === "warmup" ? "热身组" : "正式组"}，点击切换`}
-                    onClick={() =>
-                      changeSet(entry.id, set.id, {
-                        kind: set.kind === "warmup" ? "normal" : "warmup",
-                      })
-                    }
-                  >
-                    {set.kind === "warmup" ? "热身" : i + 1}
-                  </button>
-                  <button
-                    className="remove-set"
-                    aria-label={`删除第${i + 1}组`}
-                    onClick={() => {
-                      if (!set.done || confirm("删除这个已完成的组？"))
-                        changeEntry(entry.id, (e) => ({
-                          ...e,
-                          sets: e.sets.filter((s) => s.id !== set.id),
-                        }));
-                    }}
-                  >
-                    删除
-                  </button>
-                </div>
-                {entry.mode === "bodyweight" ? (
-                  <span className="bodyweight-label">自重</span>
-                ) : (
-                  <SetNumber
-                    label={`${entry.name}第${i + 1}组重量`}
-                    value={set.weight}
-                    step={weightStep}
-                    notify={notify}
-                    onChange={(weight) =>
-                      changeSet(entry.id, set.id, { weight, done: false })
-                    }
-                  />
-                )}
-                <SetNumber
-                  label={`${entry.name}第${i + 1}组次数`}
-                  value={set.reps}
-                  step={1}
-                  minimum={1}
-                  notify={notify}
-                  onChange={(reps) =>
-                    changeSet(entry.id, set.id, { reps, done: false })
-                  }
-                />
-                <div className="set-tools">
-                  {!template ? (
-                    <button
-                      className={`check-btn ${set.done ? "checked" : ""}`}
-                      aria-label={`第${i + 1}组${set.done ? "取消完成" : "标记完成"}`}
-                      aria-pressed={set.done}
-                      onClick={() => {
-                        if (!set.done && !validSet(set, entry.mode)) {
-                          notify("请填写有效重量和次数，次数须为正整数");
-                          return;
-                        }
-                        changeSet(entry.id, set.id, { done: !set.done });
-                        if (!set.done && restSeconds > 0) onRest();
-                      }}
-                    >
-                      <Icon name="check" size={22} />
-                    </button>
-                  ) : (
-                    <span className="set-target">待练</span>
-                  )}
-                  <button
-                    className="copy-set"
-                    disabled={i === 0}
-                    aria-label={`第${i + 1}组复制上一组数据`}
-                    onClick={() => {
-                      if (
-                        set.done &&
-                        !confirm(
-                          "复制上一组会覆盖本组数据，并取消完成状态。继续？",
-                        )
-                      )
-                        return;
-                      const previous = entry.sets[i - 1];
-                      if (previous)
-                        changeSet(entry.id, set.id, {
-                          weight: previous.weight,
-                          reps: previous.reps,
-                          done: false,
-                        });
-                    }}
-                  >
-                    复制
-                  </button>
-                </div>
-              </div>
-            ))}
-            <button
-              className="add-set"
-              onClick={() =>
-                changeEntry(entry.id, (e) => ({
-                  ...e,
-                  sets: [...e.sets, newSet(e.sets.at(-1))],
-                }))
-              }
-            >
-              <Icon name="plus" size={16} />
-              添加一组 · 复制上一组数据
-            </button>
-            <p className="set-hint">
-              复制会沿用上一组数字 · 点击组号切换热身 / 正式
-            </p>
-            <input
-              className="note-input"
-              value={entry.note}
-              maxLength={2000}
-              placeholder="动作备注，例如座椅高度、动作感受…"
-              aria-label={`${entry.name}备注`}
-              onChange={(e) =>
-                changeEntry(entry.id, (v) => ({ ...v, note: e.target.value }))
-              }
-            />
-          </section>
-        );
-      })}
-      <button className="outline full add-exercise" onClick={() => onPick()}>
-        <Icon name="plus" size={20} />
-        添加动作
-      </button>
-      {!template && (
-        <section className="card cardio">
-          <div className="section-head">
-            <h3>有氧记录</h3>
-            <button
-              className="text-btn"
-              onClick={() =>
-                onChange({
-                  ...w,
-                  cardio: [
-                    ...w.cardio,
-                    { id: uid(), name: "跑步", minutes: "", distance: "" },
-                  ],
-                })
-              }
-            >
-              ＋ 添加
-            </button>
-          </div>
-          {w.cardio.length === 0 && (
-            <p className="muted small">偶尔跑跑步、骑骑车，也记在这里。</p>
-          )}
-          {w.cardio.map((c) => (
-            <div className="cardio-item" key={c.id}>
-              <label>
-                运动类型
-                <input
-                  maxLength={100}
-                  value={c.name}
-                  onChange={(e) =>
-                    onChange({
-                      ...w,
-                      cardio: w.cardio.map((v) =>
-                        v.id === c.id ? { ...v, name: e.target.value } : v,
-                      ),
-                    })
-                  }
-                />
-              </label>
-              <div className="form-row">
-                <label>
-                  时长（分钟）
-                  <input
-                    inputMode="decimal"
-                    maxLength={8}
-                    value={c.minutes}
-                    onChange={(e) =>
-                      onChange({
-                        ...w,
-                        cardio: w.cardio.map((v) =>
-                          v.id === c.id ? { ...v, minutes: e.target.value } : v,
-                        ),
-                      })
-                    }
-                  />
-                </label>
-                <label>
-                  距离（km，可选）
-                  <input
-                    inputMode="decimal"
-                    maxLength={8}
-                    value={c.distance}
-                    onChange={(e) =>
-                      onChange({
-                        ...w,
-                        cardio: w.cardio.map((v) =>
-                          v.id === c.id
-                            ? { ...v, distance: e.target.value }
-                            : v,
-                        ),
-                      })
-                    }
-                  />
-                </label>
-              </div>
-              <button
-                className="text-btn danger-text"
-                onClick={() =>
-                  onChange({
-                    ...w,
-                    cardio: w.cardio.filter((v) => v.id !== c.id),
-                  })
-                }
-              >
-                移除此项
-              </button>
-            </div>
-          ))}
-        </section>
-      )}
-      <label className="card block-label">
-        {template ? "模板备注" : "训练感受"}
-        <textarea
-          maxLength={2000}
-          value={w.note}
-          placeholder="记下今天的状态，留给下次的自己。"
-          rows={2}
-          onChange={(e) => onChange({ ...w, note: e.target.value })}
-        />
-      </label>
-      <p className="footnote">
-        {template
-          ? "模板中的组只作为目标，新训练需要逐组勾选完成。"
-          : "预填数据不会自动算作完成。热身组保留记录，不计入正式训练容量。"}
-      </p>
-    </div>
-  );
-}
 export function ExercisePicker({
   exercises,
   onChoose,
   onCreate,
   onClose,
+  recentIds = [],
+  onToggleFavorite,
 }: {
   exercises: Exercise[];
   onChoose: (e: Exercise) => void;
   onCreate: (e: Exercise) => void;
   onClose: () => void;
+  recentIds?: string[];
+  onToggleFavorite?: (id: string) => void;
 }) {
   const [search, setSearch] = useState("");
   const [muscle, setMuscle] = useState("全部");
   const [custom, setCustom] = useState(false);
   const [mode, setMode] = useState<Mode>("weight");
   const [group, setGroup] = useState("其他");
+  const [collection, setCollection] = useState("all");
+  const ordered =
+    collection === "recent"
+      ? recentIds.flatMap((id) => {
+          const exercise = exercises.find((e) => e.id === id);
+          return exercise ? [exercise] : [];
+        })
+      : exercises;
+  const shown = ordered.filter(
+    (e) =>
+      e.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) &&
+      (muscle === "全部" || muscle === e.muscle) &&
+      (collection !== "favorite" || e.favorite),
+  );
   return (
     <Modal title="选择动作" onClose={onClose}>
       <div className="sheet-body">
@@ -638,6 +187,21 @@ export function ExercisePicker({
           maxLength={100}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <div className="segmented">
+          {[
+            ["all", "全部"],
+            ["recent", "最近使用"],
+            ["favorite", "常用动作"],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              className={collection === id ? "active" : ""}
+              onClick={() => setCollection(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="chips">
           {["全部", ...new Set(exercises.map((e) => e.muscle))].map((m) => (
             <button
@@ -650,18 +214,9 @@ export function ExercisePicker({
           ))}
         </div>
         <div className="exercise-list">
-          {exercises
-            .filter(
-              (e) =>
-                e.name.includes(search.trim()) &&
-                (muscle === "全部" || muscle === e.muscle),
-            )
-            .map((e) => (
-              <button
-                className="list-button"
-                key={e.id}
-                onClick={() => onChoose(e)}
-              >
+          {shown.map((e) => (
+            <div className="exercise-choice" key={e.id}>
+              <button className="list-button" onClick={() => onChoose(e)}>
                 <span>
                   <strong>{e.name}</strong>
                   <small>
@@ -675,7 +230,23 @@ export function ExercisePicker({
                 </span>
                 <Icon name="plus" size={19} />
               </button>
-            ))}
+              {onToggleFavorite && (
+                <button
+                  className={`favorite-btn ${e.favorite ? "active" : ""}`}
+                  aria-label={`${e.favorite ? "取消常用" : "设为常用"}${e.name}`}
+                  aria-pressed={e.favorite}
+                  onClick={() => onToggleFavorite(e.id)}
+                >
+                  {e.favorite ? "★" : "☆"}
+                </button>
+              )}
+            </div>
+          ))}
+          {!shown.length && (
+            <p className="muted small">
+              暂无匹配动作，可切换分类，或在“全部”中标记常用。
+            </p>
+          )}
         </div>
         <button className="outline full" onClick={() => setCustom(!custom)}>
           找不到动作？自定义一个
@@ -692,6 +263,7 @@ export function ExercisePicker({
               if (same) onChoose(same);
               else
                 onCreate({
+                  ...DEFAULT_EXERCISE_PREFERENCES,
                   id: uid(),
                   name: search.trim(),
                   muscle: group,
