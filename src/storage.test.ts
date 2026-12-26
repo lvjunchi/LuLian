@@ -26,7 +26,7 @@ test("rapid autosaves are serialized and capture the input at save time", async 
 });
 test("invalid persisted data is reported and a valid backup can restore it", async () => {
   const data = initialData();
-  await saveData({ ...data, version: 3 } as unknown as typeof data);
+  await saveData({ ...data, version: 4 } as unknown as typeof data);
   await assert.rejects(loadData());
   await saveData(data);
   assert.deepEqual(await loadData(), data);
@@ -59,6 +59,36 @@ test("flushing buffered edits before restore cannot overwrite the restored libra
   assert.deepEqual(await loadData(), restored);
 });
 
+test("a failed database open can be retried without reloading the page", async () => {
+  const factory = indexedDB as { open: typeof indexedDB.open };
+  const realOpen = factory.open.bind(indexedDB);
+  let attempts = 0;
+  factory.open = ((...args: Parameters<IDBFactory["open"]>) => {
+    attempts++;
+    if (attempts > 1) return realOpen(...args);
+    const request = {
+      error: new Error("open failed"),
+      onsuccess: null,
+      onerror: null,
+      onupgradeneeded: null,
+      onblocked: null,
+    } as unknown as IDBOpenDBRequest;
+    setTimeout(() => {
+      (request.onerror as (() => void) | null)?.();
+    }, 0);
+    return request;
+  }) as typeof indexedDB.open;
+  try {
+    const retryPath = "./storage.ts?retry";
+    const fresh = (await import(retryPath)) as typeof import("./storage.ts");
+    await assert.rejects(fresh.loadData(), /open failed/);
+    const loaded = await fresh.loadData();
+    assert.equal(loaded.version, 3);
+    assert.equal(attempts, 2);
+  } finally {
+    factory.open = realOpen;
+  }
+});
 test("buffered autosave still rejects conflicting writes from another page", async () => {
   const base = initialData();
   await saveData(base);
@@ -66,7 +96,10 @@ test("buffered autosave still rejects conflicting writes from another page", asy
   const other = (await import(modulePath)) as typeof import("./storage.ts");
   const updated = await other.loadData();
   const saver = createAutosaver(saveData);
-  const buffered = saver.schedule({ ...base, settings: { restSeconds: 30 } });
+  const buffered = saver.schedule({
+    ...base,
+    settings: { ...base.settings, restSeconds: 30 },
+  });
   const rejected = assert.rejects(buffered, /另一页面/);
   updated.settings.restSeconds = 180;
   await other.saveData(updated);

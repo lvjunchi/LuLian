@@ -35,7 +35,11 @@ import {
   download,
 } from "./components";
 import { WorkEditor } from "./WorkoutEditor";
-import { ExercisePreferencesEditor, TemplateUpdateDialog } from "./training-ui";
+import {
+  ExerciseManager,
+  ExercisePreferencesEditor,
+  TemplateUpdateDialog,
+} from "./training-ui";
 import {
   applyPreferences,
   recentExerciseIds,
@@ -79,6 +83,7 @@ export default function App() {
   const [restoring, setRestoring] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [preferencesId, setPreferencesId] = useState("");
+  const [exerciseManager, setExerciseManager] = useState(false);
   const [pendingTemplate, setPendingTemplate] = useState<{
     workoutId: string;
     templateId: string;
@@ -597,6 +602,7 @@ export default function App() {
               update={update}
               start={start}
               setEditor={openEditor}
+              notify={notify}
             />
           )}
           {tab === "history" && (
@@ -632,7 +638,10 @@ export default function App() {
             />
           )}
           <footer className="page-footer">
-            <span className={saveStatus.includes("失败") ? "danger-text" : ""}>
+            <span
+              className={saveStatus.includes("失败") ? "danger-text" : ""}
+              aria-live="polite"
+            >
               ● {saveStatus}
             </span>
             <span>鹿练 · 为自己积累</span>
@@ -641,6 +650,7 @@ export default function App() {
         {draft && data.restUntil !== null && (
           <RestTimer
             until={data.restUntil}
+            alert={data.settings.restAlert}
             onExtend={() =>
               update((d) => ({
                 ...d,
@@ -698,7 +708,10 @@ export default function App() {
                   onChange={(e) =>
                     update((d) => ({
                       ...d,
-                      settings: { restSeconds: Number(e.target.value) },
+                      settings: {
+                        ...d.settings,
+                        restSeconds: Number(e.target.value),
+                      },
                     }))
                   }
                 >
@@ -709,8 +722,24 @@ export default function App() {
                   ))}
                 </select>
               </label>
+              <label className="check-label settings-check">
+                <input
+                  type="checkbox"
+                  checked={data.settings.restAlert}
+                  onChange={(e) =>
+                    update((d) => ({
+                      ...d,
+                      settings: {
+                        ...d.settings,
+                        restAlert: e.target.checked,
+                      },
+                    }))
+                  }
+                />
+                休息结束提示音与震动
+              </label>
               <p className="muted small">
-                计时按结束时间恢复。切换应用、锁屏后不保证声音或通知，返回页面查看剩余时间。
+                计时按结束时间恢复。开启后休息结束时会在页面内尝试发出提示音和震动；切换应用、锁屏后不保证声音或通知，返回页面查看剩余时间。
               </p>
               <div className="settings-section">
                 <h3>数据备份</h3>
@@ -782,6 +811,18 @@ export default function App() {
                   }
                 >
                   导出训练 CSV
+                </button>
+              </div>
+              <div className="settings-section">
+                <h3>动作库</h3>
+                <p>
+                  管理动作名称、排序和重复动作。已有历史或模板使用的动作不能删除，可以合并到同口径动作。
+                </p>
+                <button
+                  className="outline full"
+                  onClick={() => setExerciseManager(true)}
+                >
+                  管理动作库
                 </button>
               </div>
               <div className="settings-section">
@@ -868,6 +909,14 @@ export default function App() {
             exercise={preferenceExercise}
             onSave={savePreferences}
             onClose={() => setPreferencesId("")}
+          />
+        )}
+        {exerciseManager && (
+          <ExerciseManager
+            data={data}
+            update={update}
+            notify={notify}
+            onClose={() => setExerciseManager(false)}
           />
         )}
         {updateTemplate && updateWorkout && (

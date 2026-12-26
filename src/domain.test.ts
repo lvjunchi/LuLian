@@ -9,9 +9,11 @@ import {
   exportCSV,
   freshEntries,
   initialData,
+  muscleVolumes,
   newEntry,
   newWorkout,
   parseBackup,
+  trainingPeriods,
   validDate,
   volume,
   weekSummary,
@@ -95,7 +97,7 @@ test("invalid backups are rejected before replacing existing data", () => {
   const original = structuredClone(data);
   const corruptions = [
     (d: AppData) => {
-      (d as { version: number }).version = 3;
+      (d as { version: number }).version = 4;
     },
     (d: AppData) => {
       d.workouts[0].exercises[0].sets[1].weight = "-20";
@@ -121,6 +123,98 @@ test("invalid backups are rejected before replacing existing data", () => {
   assert.throws(() => parseBackup("{broken"));
   assert.throws(() => parseBackup('{"format":"other"}'));
   assert.deepEqual(data, original);
+});
+test("validation rejects future records, excessive weight and duplicate bodyweight dates", () => {
+  const { data, workout } = fixture();
+  data.workouts = [{ ...workout, endedAt: workout.startedAt + 1000 }];
+  const futureWorkout = structuredClone(data);
+  futureWorkout.workouts[0].date = "2999-01-01";
+  assert.throws(() => validateData(futureWorkout));
+  const futureWeight = structuredClone(data);
+  futureWeight.bodyweights = [{ id: "fw", date: "2999-01-01", kg: "70" }];
+  assert.throws(() => validateData(futureWeight));
+  const heavy = structuredClone(data);
+  heavy.bodyweights = [{ id: "heavy", date: dayKey(), kg: "1000.1" }];
+  assert.throws(() => validateData(heavy));
+  const duplicate = structuredClone(data);
+  duplicate.bodyweights = [
+    { id: "first", date: dayKey(), kg: "70" },
+    { id: "second", date: dayKey(), kg: "71" },
+  ];
+  assert.throws(() => validateData(duplicate));
+  const boundary = structuredClone(data);
+  boundary.bodyweights = [{ id: "max", date: dayKey(), kg: "1000" }];
+  assert.deepEqual(validateData(boundary).bodyweights, boundary.bodyweights);
+});
+test("draft may keep an empty date while editing but malformed draft dates are rejected", () => {
+  const { data } = fixture();
+  const draft = newWorkout("草稿");
+  draft.date = "";
+  data.draft = draft;
+  assert.equal(validateData(data).draft?.date, "");
+  assert.equal(parseBackup(backupJSON(data)).draft?.date, "");
+  draft.date = "2026-02-30";
+  assert.throws(() => validateData(data));
+});
+test("training trends aggregate weekly and monthly count and volume without future records", () => {
+  const { workout } = fixture();
+  const workouts = [
+    { ...workout, id: "a", date: "2026-01-05" },
+    { ...workout, id: "b", date: "2026-01-07" },
+    { ...workout, id: "c", date: "2026-01-04" },
+    { ...workout, id: "future", date: "2026-01-08" },
+    { ...workout, id: "empty", date: "2026-01-06", exercises: [] },
+  ];
+  const weeks = trainingPeriods(workouts, "week", new Date(2026, 0, 7));
+  assert.equal(weeks.length, 8);
+  assert.equal(weeks.at(-1)!.start, "2026-01-05");
+  assert.equal(weeks.at(-1)!.end, "2026-01-11");
+  assert.equal(weeks.at(-1)!.count, 2);
+  assert.equal(weeks.at(-1)!.volume, 800);
+  assert.equal(weeks.at(-2)!.start, "2025-12-29");
+  assert.equal(weeks.at(-2)!.count, 1);
+  assert.equal(weeks.at(-2)!.volume, 400);
+  const months = trainingPeriods(workouts, "month", new Date(2026, 0, 7));
+  assert.equal(months.length, 6);
+  assert.equal(months.at(-1)!.start, "2026-01-01");
+  assert.equal(months.at(-1)!.count, 3);
+  assert.equal(months.at(-1)!.volume, 1200);
+});
+test("muscle volume only counts completed formal external-load sets", () => {
+  const { data, workout } = fixture();
+  const back = data.exercises.find((e) => e.name === "高位下拉")!;
+  const backEntry = newEntry(back);
+  backEntry.sets = [
+    { id: "back-set", weight: "60", reps: "10", kind: "normal", done: true },
+  ];
+  const bodyweight = data.exercises.find((e) => e.mode === "bodyweight")!;
+  const bodyweightEntry = newEntry(bodyweight);
+  bodyweightEntry.sets = [
+    { id: "bw-set", weight: "", reps: "20", kind: "normal", done: true },
+  ];
+  workout.exercises.push(backEntry, bodyweightEntry);
+  assert.deepEqual(muscleVolumes([workout], data.exercises), [
+    { muscle: "背部", volume: 600 },
+    { muscle: "胸部", volume: 400 },
+  ]);
+});
+test("v2 data without restAlert migrates to version 3 and keeps alert enabled by default", () => {
+  const data = initialData();
+  const legacy = structuredClone(data) as unknown as {
+    version: number;
+    settings: Record<string, unknown>;
+  };
+  legacy.version = 2;
+  delete legacy.settings.restAlert;
+  assert.equal(validateData(legacy).version, 3);
+  assert.equal(validateData(legacy).settings.restAlert, true);
+  legacy.settings.restAlert = false;
+  assert.equal(validateData(legacy).settings.restAlert, false);
+  const invalid = structuredClone(data) as unknown as {
+    settings: Record<string, unknown>;
+  };
+  delete invalid.settings.restAlert;
+  assert.throws(() => validateData(invalid));
 });
 test("CSV keeps planned sets distinguishable and escapes spreadsheet formulas and quotes", () => {
   const { data, workout } = fixture();

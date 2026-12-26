@@ -12,7 +12,10 @@ test("continuous immutable input writes only the latest snapshot in the window",
   });
   const base = initialData();
   const requests = [30, 60, 90].map((restSeconds) =>
-    saver.schedule({ ...base, settings: { restSeconds } }),
+    saver.schedule({
+      ...base,
+      settings: { ...base.settings, restSeconds },
+    }),
   );
   assert.equal(writes.length, 0);
   t.mock.timers.tick(300);
@@ -28,7 +31,10 @@ test("a completion or background flush persists immediately without a duplicate 
   });
   const base = initialData();
   const pending = saver.schedule(base);
-  const latest = { ...base, settings: { restSeconds: 180 } };
+  const latest = {
+    ...base,
+    settings: { ...base.settings, restSeconds: 180 },
+  };
   const important = saver.schedule(latest, true);
   assert.equal(writes.length, 1);
   assert.equal(writes[0], latest);

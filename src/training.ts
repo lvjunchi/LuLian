@@ -7,7 +7,7 @@ import type {
   Template,
   Workout,
 } from "./domain.ts";
-import { dayKey, freshEntries, newWorkout, validSet } from "./domain.ts";
+import { dayKey, freshEntries, newWorkout, uid, validSet } from "./domain.ts";
 
 export function startFromEntries(
   data: AppData,
@@ -53,6 +53,100 @@ export function applyPreferences(entry: Entry, exercise: Exercise): Entry {
     restSeconds: exercise.restSeconds,
     weightStep: exercise.weightStep,
   };
+}
+export function duplicateTemplate(template: Template): Template {
+  const suffix = " 副本";
+  return {
+    id: uid(),
+    name: `${template.name.slice(0, 100 - suffix.length)}${suffix}`,
+    note: template.note,
+    exercises: freshEntries(template.exercises).map((entry) => {
+      const copy = { ...entry };
+      delete copy.sourceEntryId;
+      return copy;
+    }),
+  };
+}
+const mapEntries = (data: AppData, fn: (entry: Entry) => Entry): AppData => ({
+  ...data,
+  templates: data.templates.map((t) => ({
+    ...t,
+    exercises: t.exercises.map(fn),
+  })),
+  workouts: data.workouts.map((w) => ({
+    ...w,
+    exercises: w.exercises.map(fn),
+  })),
+  draft: data.draft
+    ? { ...data.draft, exercises: data.draft.exercises.map(fn) }
+    : null,
+});
+export function exerciseInUse(data: AppData, id: string) {
+  return [
+    ...data.templates,
+    ...data.workouts,
+    ...(data.draft ? [data.draft] : []),
+  ].some((w) => w.exercises.some((e) => e.exerciseId === id));
+}
+export function renameExercise(
+  data: AppData,
+  id: string,
+  name: string,
+): AppData {
+  const trimmed = name.trim();
+  if (!trimmed || !data.exercises.some((e) => e.id === id)) return data;
+  const defined = {
+    ...data,
+    exercises: data.exercises.map((e) =>
+      e.id === id ? { ...e, name: trimmed } : e,
+    ),
+  };
+  return mapEntries(defined, (entry) =>
+    entry.exerciseId === id ? { ...entry, name: trimmed } : entry,
+  );
+}
+export function deleteExercise(data: AppData, id: string): AppData {
+  if (exerciseInUse(data, id)) return data;
+  return { ...data, exercises: data.exercises.filter((e) => e.id !== id) };
+}
+export function mergeExercises(
+  data: AppData,
+  sourceId: string,
+  targetId: string,
+): AppData {
+  const target = data.exercises.find((e) => e.id === targetId);
+  if (
+    !target ||
+    sourceId === targetId ||
+    !data.exercises.some((e) => e.id === sourceId)
+  )
+    return data;
+  const defined = {
+    ...data,
+    exercises: data.exercises.filter((e) => e.id !== sourceId),
+  };
+  return mapEntries(defined, (entry) =>
+    entry.exerciseId === sourceId
+      ? {
+          ...entry,
+          exerciseId: target.id,
+          name: target.name,
+          mode: target.mode,
+        }
+      : entry,
+  );
+}
+export function moveExercise(
+  data: AppData,
+  id: string,
+  delta: number,
+): AppData {
+  const index = data.exercises.findIndex((e) => e.id === id);
+  const target = index + delta;
+  if (index < 0 || target < 0 || target >= data.exercises.length) return data;
+  const exercises = [...data.exercises];
+  [exercises[index], exercises[target]] = [exercises[target], exercises[index]];
+  return { ...data, exercises };
 }
 export function exerciseHistory(
   workouts: Workout[],
@@ -282,6 +376,95 @@ export function templateChanges(template: Template, workout: Workout) {
     values,
     changed: Boolean(structure.length || values.length),
   };
+}
+
+export type PersonalRecord = {
+  exerciseId: string;
+  mode: Mode;
+  name: string;
+  detail: string;
+  date: string;
+  workoutId: string;
+};
+export function personalRecords(
+  history: Workout[],
+  exercises: Exercise[],
+): PersonalRecord[] {
+  type Best = { weight: number; reps: number; date: string; workoutId: string };
+  const best = new Map<
+    string,
+    { exerciseId: string; mode: Mode; name: string; best: Best }
+  >();
+  const sorted = [...history].sort(
+    (a, b) => a.date.localeCompare(b.date) || a.startedAt - b.startedAt,
+  );
+  for (const workout of sorted) {
+    for (const entry of workout.exercises) {
+      const sets = formal(entry);
+      if (!sets.length) continue;
+      const key = `${entry.exerciseId}:${entry.mode}`;
+      let current = best.get(key);
+      if (!current) {
+        current = {
+          exerciseId: entry.exerciseId,
+          mode: entry.mode,
+          name: entry.name,
+          best: {
+            weight: 0,
+            reps: -1,
+            date: workout.date,
+            workoutId: workout.id,
+          },
+        };
+        best.set(key, current);
+      }
+      for (const set of sets) {
+        const weight = entry.mode === "bodyweight" ? 0 : Number(set.weight);
+        const reps = Number(set.reps);
+        const previous = current.best;
+        const better =
+          previous.reps < 0 ||
+          (entry.mode === "assisted"
+            ? weight < previous.weight ||
+              (weight === previous.weight && reps > previous.reps)
+            : entry.mode === "bodyweight"
+              ? reps > previous.reps
+              : weight > previous.weight ||
+                (weight === previous.weight && reps > previous.reps));
+        if (better) {
+          current.best = {
+            weight,
+            reps,
+            date: workout.date,
+            workoutId: workout.id,
+          };
+        }
+      }
+    }
+  }
+  const order = new Map(exercises.map((e, index) => [e.id, index]));
+  return [...best.values()]
+    .map(({ exerciseId, mode, name, best: record }) => {
+      const definition = exercises.find((e) => e.id === exerciseId);
+      return {
+        exerciseId,
+        mode,
+        name: definition?.name ?? name,
+        detail:
+          mode === "bodyweight"
+            ? `自重 × ${record.reps} 次`
+            : mode === "assisted"
+              ? `辅助 ${record.weight} kg × ${record.reps} 次`
+              : `${record.weight} kg × ${record.reps} 次`,
+        date: record.date,
+        workoutId: record.workoutId,
+      };
+    })
+    .sort(
+      (a, b) =>
+        (order.get(a.exerciseId) ?? 1e9) - (order.get(b.exerciseId) ?? 1e9) ||
+        a.mode.localeCompare(b.mode),
+    );
 }
 
 const formal = (entry: Entry) =>

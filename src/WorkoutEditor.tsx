@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Entry, LiftSet, Workout } from "./domain";
 import { adjustNumber, dayKey, newSet, validSet, uid } from "./domain";
 import { Icon, Modal, shortDate } from "./components";
@@ -79,6 +79,31 @@ export function WorkEditor({
   const [referenceScope, setReferenceScope] = useState("all");
   const [historyEntryId, setHistoryEntryId] = useState("");
   const historyEntry = w.exercises.find((e) => e.id === historyEntryId);
+  const templateOnly = referenceScope === "template";
+  const entrySignature = w.exercises
+    .map(
+      (e) =>
+        `${e.id}:${e.exerciseId}:${e.mode}:${e.sourceEntryId ?? ""}`,
+    )
+    .join("|");
+  const previousByEntry = useMemo(() => {
+    const result = new Map<string, ReturnType<typeof exerciseHistory>>();
+    for (const entry of w.exercises)
+      result.set(entry.id, exerciseHistory(history, entry, w, templateOnly));
+    return result;
+    // Only reference-relevant shape changes require rescanning history.
+  }, [
+    history,
+    w.id,
+    w.date,
+    w.startedAt,
+    w.templateId,
+    entrySignature,
+    templateOnly,
+  ]);
+  const historySessions = historyEntry
+    ? (previousByEntry.get(historyEntry.id) ?? [])
+    : [];
   const changeEntry = (id: string, fn: (e: Entry) => Entry) =>
     onChange({
       ...w,
@@ -132,12 +157,7 @@ export function WorkEditor({
         </label>
       )}
       {w.exercises.map((entry, index) => {
-        const previous = exerciseHistory(
-          history,
-          entry,
-          w,
-          referenceScope === "template",
-        )[0];
+        const previous = previousByEntry.get(entry.id)?.[0];
         return (
           <section className="card exercise" key={entry.id}>
             <div className="exercise-title">
@@ -539,36 +559,26 @@ export function WorkEditor({
           onClose={() => setHistoryEntryId("")}
         >
           <div className="sheet-body">
-            {exerciseHistory(
-              history,
-              historyEntry,
-              w,
-              referenceScope === "template",
-            )
-              .slice(0, 3)
-              .map((session) => (
-                <section className="reference-session" key={session.workoutId}>
-                  <strong>{session.date}</strong>
-                  <p>
-                    {session.sets
-                      .filter((s) => s.done)
-                      .map(
-                        (s) =>
-                          `${s.kind === "warmup" ? "热身 " : ""}${historyEntry.mode === "bodyweight" ? "自重" : `${s.weight} kg`} × ${s.reps} 次`,
-                      )
-                      .join(" / ")}
-                  </p>
-                  {session.notes && (
-                    <p className="muted">当次备注：{session.notes}</p>
-                  )}
-                </section>
-              ))}
-            {!exerciseHistory(
-              history,
-              historyEntry,
-              w,
-              referenceScope === "template",
-            ).length && <p>还没有早于本次训练的已完成记录。</p>}
+            {historySessions.slice(0, 3).map((session) => (
+              <section className="reference-session" key={session.workoutId}>
+                <strong>{session.date}</strong>
+                <p>
+                  {session.sets
+                    .filter((s) => s.done)
+                    .map(
+                      (s) =>
+                        `${s.kind === "warmup" ? "热身 " : ""}${historyEntry.mode === "bodyweight" ? "自重" : `${s.weight} kg`} × ${s.reps} 次`,
+                    )
+                    .join(" / ")}
+                </p>
+                {session.notes && (
+                  <p className="muted">当次备注：{session.notes}</p>
+                )}
+              </section>
+            ))}
+            {!historySessions.length && (
+              <p>还没有早于本次训练的已完成记录。</p>
+            )}
             <p className="footnote">
               参考范围与训练日期一致；只有实际完成的组会显示。
             </p>

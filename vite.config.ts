@@ -19,6 +19,10 @@ function offlineCache(): Plugin {
       const files = [
         "index.html",
         "deer.svg",
+        "manifest.webmanifest",
+        "icon-192.png",
+        "icon-512.png",
+        "icon-maskable.png",
         ...readdirSync(resolve(output, "assets")).map(
           (file) => `assets/${file}`,
         ),

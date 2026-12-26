@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { AppData, Cardio, Entry, Workout } from "../domain";
 import { dayKey, doneCount, volume, newWorkout } from "../domain";
 import { Calendar, Empty, Icon, fmt, shortDate } from "../components";
@@ -34,9 +35,21 @@ export default function HistoryPage({
   update,
   onTemplateUpdate,
 }: Props) {
+  const [query, setQuery] = useState("");
   const detail = data.workouts.find((w) => w.id === detailId);
   const sorted = [...data.workouts].sort(
     (a, b) => b.date.localeCompare(a.date) || b.startedAt - a.startedAt,
+  );
+  const keyword = query.trim().toLocaleLowerCase();
+  const shown = sorted.filter(
+    (w) =>
+      (!selectedDay || w.date === selectedDay) &&
+      (!keyword ||
+        w.name.toLocaleLowerCase().includes(keyword) ||
+        w.exercises.some((e) =>
+          e.name.toLocaleLowerCase().includes(keyword),
+        ) ||
+        w.cardio.some((c) => c.name.toLocaleLowerCase().includes(keyword))),
   );
   return (
     <>
@@ -201,13 +214,7 @@ export default function HistoryPage({
           <div className="section-head">
             <h2>
               {selectedDay ? `${shortDate(selectedDay)} 的记录` : "全部训练"}{" "}
-              <span className="count">
-                {
-                  data.workouts.filter(
-                    (w) => !selectedDay || w.date === selectedDay,
-                  ).length
-                }
-              </span>
+              <span className="count">{shown.length}</span>
             </h2>
             <button
               className="text-btn"
@@ -225,42 +232,67 @@ export default function HistoryPage({
               ＋ 补记训练
             </button>
           </div>
+          {sorted.length > 0 && (
+            <div className="history-filter">
+              <input
+                className="search"
+                aria-label="筛选训练记录"
+                placeholder="搜索训练名称或动作…"
+                value={query}
+                maxLength={100}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
+                <button className="text-btn" onClick={() => setQuery("")}>
+                  清除
+                </button>
+              )}
+            </div>
+          )}
           {selectedDay && (
             <button className="text-btn" onClick={() => setSelectedDay("")}>
               显示全部日期
             </button>
           )}
-          {sorted
-            .filter((w) => !selectedDay || w.date === selectedDay)
-            .map((w) => (
-              <button
-                className="card history-card"
-                key={w.id}
-                onClick={() => setDetailId(w.id)}
-              >
-                <span className="date-badge">
-                  <strong>{w.date.slice(8)}</strong>
-                  <small>{Number(w.date.slice(5, 7))} 月</small>
-                </span>
-                <div>
-                  <h3>{w.name}</h3>
-                  <p>
-                    {w.date} · {doneCount(w)} 组 · {fmt(volume(w))} kg·次
-                  </p>
-                  <small>
-                    {w.exercises.map((e) => e.name).join(" / ") ||
-                      w.cardio.map((c) => c.name).join(" / ")}
-                  </small>
-                </div>
-                <Icon name="arrow" size={18} />
-              </button>
-            ))}
-          {!sorted.some((w) => !selectedDay || w.date === selectedDay) && (
+          {shown.map((w) => (
+            <button
+              className="card history-card"
+              key={w.id}
+              onClick={() => setDetailId(w.id)}
+            >
+              <span className="date-badge">
+                <strong>{w.date.slice(8)}</strong>
+                <small>{Number(w.date.slice(5, 7))} 月</small>
+              </span>
+              <div>
+                <h3>{w.name}</h3>
+                <p>
+                  {w.date} · {doneCount(w)} 组 · {fmt(volume(w))} kg·次
+                </p>
+                <small>
+                  {w.exercises.map((e) => e.name).join(" / ") ||
+                    w.cardio.map((c) => c.name).join(" / ")}
+                </small>
+              </div>
+              <Icon name="arrow" size={18} />
+            </button>
+          ))}
+          {!shown.length && (
             <div className="card">
               <Empty
                 icon="history"
-                title={selectedDay ? "这一天还没有训练记录" : "坚持会留下痕迹"}
-                text="完成训练后会自动出现在这里，也可以补记之前的训练。"
+                title={
+                  keyword
+                    ? "没有匹配的训练记录"
+                    : selectedDay
+                      ? "这一天还没有训练记录"
+                      : "坚持会留下痕迹"
+                }
+                text={
+                  keyword
+                    ? "换个关键词试试，或清除筛选查看全部记录。"
+                    : "完成训练后会自动出现在这里，也可以补记之前的训练。"
+                }
               />
             </div>
           )}

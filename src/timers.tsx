@@ -1,6 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { elapsed, Icon } from "./components";
 import { startVisibleClock } from "./clock";
+
+function alertRestEnd() {
+  try {
+    navigator.vibrate?.([180, 80, 180]);
+  } catch {
+    // Vibration is optional and may be unavailable on this device.
+  }
+  try {
+    if (typeof AudioContext === "undefined") return;
+    const audio = new AudioContext();
+    void audio.resume().catch(() => {});
+    const start = audio.currentTime;
+    const gain = audio.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(0.22, start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.5);
+    gain.connect(audio.destination);
+    for (const offset of [0, 0.25]) {
+      const oscillator = audio.createOscillator();
+      oscillator.type = "sine";
+      oscillator.frequency.value = 880;
+      oscillator.connect(gain);
+      oscillator.start(start + offset);
+      oscillator.stop(start + offset + 0.18);
+    }
+    setTimeout(() => void audio.close().catch(() => {}), 900);
+  } catch {
+    // Audio is best-effort and can require a prior user interaction.
+  }
+}
 
 function useVisibleClock(stopAt?: number) {
   const [now, setNow] = useState(Date.now());
@@ -18,15 +48,23 @@ export function WorkoutTimer({ startedAt }: { startedAt: number }) {
 }
 export function RestTimer({
   until,
+  alert,
   onExtend,
   onClose,
 }: {
   until: number;
+  alert: boolean;
   onExtend: () => void;
   onClose: () => void;
 }) {
   const now = useVisibleClock(until);
   const remaining = Math.ceil(Math.max(0, until - now) / 1000);
+  const previousRemaining = useRef(remaining);
+  useEffect(() => {
+    if (alert && previousRemaining.current > 0 && remaining === 0)
+      alertRestEnd();
+    previousRemaining.current = remaining;
+  }, [remaining, alert]);
   return (
     <div className="rest-bar">
       <Icon name="clock" />

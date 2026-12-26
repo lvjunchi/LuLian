@@ -4,13 +4,23 @@ import { initialData, validateData } from "./domain.ts";
 let db: Promise<IDBDatabase> | undefined;
 let revision = 0;
 function database() {
-  return (db ??= new Promise<IDBDatabase>((resolve, reject) => {
+  if (db) return db;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("lulian", 1);
+    const fail = (error: unknown) => {
+      if (db === opening) db = undefined;
+      reject(error);
+    };
     request.onupgradeneeded = () => request.result.createObjectStore("app");
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("请关闭其他鹿练页面后重试"));
-  }));
+    request.onerror = () => fail(request.error);
+    request.onblocked = () => fail(new Error("请关闭其他鹿练页面后重试"));
+  });
+  db = opening;
+  void opening.catch(() => {
+    if (db === opening) db = undefined;
+  });
+  return opening;
 }
 export async function loadData() {
   const connection = await database();

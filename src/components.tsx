@@ -1,4 +1,11 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 import type { Exercise, Mode, Workout } from "./domain";
 import { dayKey, uid, DEFAULT_EXERCISE_PREFERENCES } from "./domain";
@@ -51,8 +58,10 @@ export function Icon({
     </svg>
   );
 }
-export const fmt = (n: number) =>
-  new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(n);
+const numberFormat = new Intl.NumberFormat("zh-CN", {
+  maximumFractionDigits: 1,
+});
+export const fmt = (n: number) => numberFormat.format(n);
 export const shortDate = (date: string) => date.slice(5).replace("-", "/");
 export const elapsed = (seconds: number) =>
   `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.max(0, seconds) % 60).padStart(2, "0")}`;
@@ -86,6 +95,7 @@ export function Modal({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const notice = useContext(NoticeContext);
+  const titleId = useId();
   useEffect(() => {
     const d = ref.current!;
     d.showModal();
@@ -95,6 +105,8 @@ export function Modal({
     <dialog
       ref={ref}
       className={wide ? "sheet wide" : "sheet"}
+      aria-labelledby={titleId}
+      aria-modal="true"
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -104,7 +116,7 @@ export function Modal({
       }}
     >
       <div className="sheet-head">
-        <h2>{title}</h2>
+        <h2 id={titleId}>{title}</h2>
         {closable && (
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
             <Icon name="close" />
@@ -327,7 +339,12 @@ export function Calendar({
   selected: string;
   onSelect: (d: string) => void;
 }) {
-  const [month, setMonth] = useState(dayKey().slice(0, 7));
+  const [month, setMonth] = useState(
+    (selected || dayKey()).slice(0, 7),
+  );
+  useEffect(() => {
+    if (selected) setMonth(selected.slice(0, 7));
+  }, [selected]);
   const [year, m] = month.split("-").map(Number);
   const offset = (new Date(year, m - 1, 1).getDay() + 6) % 7;
   const count = new Date(year, m, 0).getDate();
@@ -386,10 +403,12 @@ export function Trend({
   points,
   unit,
   onPoint,
+  dateLabel = shortDate,
 }: {
   points: { id: string; date: string; value: number }[];
   unit: string;
   onPoint?: (id: string) => void;
+  dateLabel?: (date: string) => string;
 }) {
   if (!points.length)
     return <p className="chart-empty">完成训练后，这里会留下你的进步曲线。</p>;
@@ -432,10 +451,10 @@ export function Trend({
           />
         ))}
         <text x="30" y="145">
-          {shortDate(points[0].date)}
+          {dateLabel(points[0].date)}
         </text>
         <text x="300" y="145" textAnchor="end">
-          {shortDate(points.at(-1)!.date)}
+          {dateLabel(points.at(-1)!.date)}
         </text>
       </svg>
       <span className="chart-range">

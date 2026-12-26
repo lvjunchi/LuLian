@@ -62,13 +62,13 @@ export type Template = {
   note: string;
 };
 export type AppData = {
-  version: 2;
+  version: 3;
   exercises: Exercise[];
   templates: Template[];
   workouts: Workout[];
   draft: Workout | null;
   bodyweights: { id: string; date: string; kg: string }[];
-  settings: { restSeconds: number };
+  settings: { restSeconds: number; restAlert: boolean };
   restUntil: number | null;
   backup: {
     lastExportedAt: number | null;
@@ -181,6 +181,79 @@ export function weekSummary(workouts: Workout[], today = new Date()) {
     ),
   };
 }
+export type TrainingPeriod = {
+  start: string;
+  end: string;
+  count: number;
+  volume: number;
+};
+export function trainingPeriods(
+  workouts: Workout[],
+  unit: "week" | "month",
+  today = new Date(),
+): TrainingPeriod[] {
+  const periods: { start: Date; end: Date }[] = [];
+  if (unit === "week") {
+    const monday = new Date(today);
+    monday.setHours(0, 0, 0, 0);
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    for (let i = 7; i >= 0; i--) {
+      const start = new Date(monday);
+      start.setDate(monday.getDate() - i * 7);
+      const end = new Date(start);
+      end.setDate(start.getDate() + 6);
+      periods.push({ start, end });
+    }
+  } else {
+    for (let i = 5; i >= 0; i--) {
+      periods.push({
+        start: new Date(today.getFullYear(), today.getMonth() - i, 1),
+        end: new Date(today.getFullYear(), today.getMonth() - i + 1, 0),
+      });
+    }
+  }
+  const todayKey = dayKey(today);
+  return periods.map(({ start, end }) => {
+    const startKey = dayKey(start);
+    const endKey = dayKey(end);
+    const inPeriod = workouts.filter(
+      (w) =>
+        w.date >= startKey &&
+        w.date <= endKey &&
+        w.date <= todayKey &&
+        hasActivity(w),
+    );
+    return {
+      start: startKey,
+      end: endKey,
+      count: inPeriod.length,
+      volume: inPeriod.reduce((sum, w) => sum + volume(w), 0),
+    };
+  });
+}
+export function muscleVolumes(workouts: Workout[], exercises: Exercise[]) {
+  const muscles = new Map(exercises.map((e) => [e.id, e.muscle]));
+  const totals = new Map<string, number>();
+  for (const w of workouts) {
+    for (const e of w.exercises) {
+      if (e.mode !== "weight") continue;
+      const amount = e.sets.reduce(
+        (n, s) =>
+          n +
+          (s.done && s.kind === "normal" && validSet(s, e.mode)
+            ? Number(s.weight) * Number(s.reps)
+            : 0),
+        0,
+      );
+      if (!amount) continue;
+      const muscle = muscles.get(e.exerciseId) ?? "其他";
+      totals.set(muscle, (totals.get(muscle) ?? 0) + amount);
+    }
+  }
+  return [...totals.entries()]
+    .map(([muscle, volume]) => ({ muscle, volume }))
+    .sort((a, b) => b.volume - a.volume);
+}
 export function workoutError(w: Workout) {
   if (!w.name.trim()) return "请填写训练名称";
   if (!validDate(w.date) || w.date > dayKey())
@@ -272,7 +345,7 @@ export function initialData(): AppData {
     ["核心", ["卷腹", "悬垂举腿"]],
   ];
   return {
-    version: 2,
+    version: 3,
     exercises: groups.flatMap(([muscle, names]) =>
       names.map((name, i) => ({
         ...DEFAULT_EXERCISE_PREFERENCES,
@@ -290,7 +363,7 @@ export function initialData(): AppData {
     workouts: [],
     draft: null,
     bodyweights: [],
-    settings: { restSeconds: 90 },
+    settings: { restSeconds: 90, restAlert: true },
     restUntil: null,
     backup: {
       lastExportedAt: null,
@@ -369,11 +442,14 @@ export function validateData(input: unknown): AppData {
       });
     });
   const workout = (w: Record<string, unknown>, history: boolean) => {
+    const dateOK = history
+      ? validDate(w.date) && w.date <= dayKey()
+      : w.date === "" || validDate(w.date);
     if (
       !str(w.id, 100) ||
       !w.id ||
       !str(w.name, 100) ||
-      !validDate(w.date) ||
+      !dateOK ||
       !finite(w.startedAt) ||
       !str(w.note)
     )
@@ -402,8 +478,9 @@ export function validateData(input: unknown): AppData {
     if (history && !hasActivity(w as unknown as Workout)) fail();
   };
   const d = structuredClone(obj(input));
-  if (d.version !== 1 && d.version !== 2) fail();
-  const legacy = d.version === 1;
+  if (d.version !== 1 && d.version !== 2 && d.version !== 3) fail();
+  const inputVersion = d.version as 1 | 2 | 3;
+  const legacy = inputVersion === 1;
   if (legacy) {
     // Old notes stay in their original scope; never infer pinned notes or template links.
     if (Array.isArray(d.exercises))
@@ -438,7 +515,6 @@ export function validateData(input: unknown): AppData {
       if (w.instructions === undefined) w.instructions = "";
       migrateEntries(w.exercises);
     });
-    d.version = 2;
   }
   array(d.exercises, (e) => {
     if (
@@ -457,16 +533,30 @@ export function validateData(input: unknown): AppData {
   });
   array(d.workouts, (w) => workout(w, true));
   if (d.draft !== null) workout(obj(d.draft), false);
+  const weightDates = new Set<string>();
   array(d.bodyweights, (b) => {
-    if (!validDate(b.date) || !str(b.kg, 30) || !numberOK(b.kg as string, true))
+    if (
+      !validDate(b.date) ||
+      (b.date as string) > dayKey() ||
+      weightDates.has(b.date as string) ||
+      !str(b.kg, 30) ||
+      !numberOK(b.kg as string, true) ||
+      Number(b.kg) > 1000
+    )
       fail();
+    weightDates.add(b.date as string);
   });
   const settings = obj(d.settings);
+  if (inputVersion < 3) {
+    if (settings.restAlert === undefined) settings.restAlert = true;
+    d.version = 3;
+  }
   if (
     typeof settings.restSeconds !== "number" ||
     !Number.isInteger(settings.restSeconds) ||
     settings.restSeconds < 0 ||
-    settings.restSeconds > 3600
+    settings.restSeconds > 3600 ||
+    typeof settings.restAlert !== "boolean"
   )
     fail();
   if (d.restUntil !== null && !finite(d.restUntil)) fail();

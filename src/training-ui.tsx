@@ -1,7 +1,22 @@
 import { useState } from "react";
-import type { Exercise, Template, Workout } from "./domain";
+import type { AppData, Exercise, Template, Workout } from "./domain";
 import { Modal, fmt } from "./components";
-import { templateChanges, workoutProgress } from "./training";
+import {
+  deleteExercise,
+  exerciseInUse,
+  mergeExercises,
+  moveExercise,
+  renameExercise,
+  templateChanges,
+  workoutProgress,
+} from "./training";
+
+const modeName = (mode: Exercise["mode"]) =>
+  mode === "weight"
+    ? "外部负重"
+    : mode === "bodyweight"
+      ? "自重"
+      : "辅助重量";
 
 export function ExercisePreferencesEditor({
   exercise,
@@ -101,6 +116,246 @@ export function ExercisePreferencesEditor({
           保存动作偏好
         </button>
       </form>
+    </Modal>
+  );
+}
+
+export function ExerciseManager({
+  data,
+  update,
+  notify,
+  onClose,
+}: {
+  data: AppData;
+  update: (fn: (data: AppData) => AppData) => void;
+  notify: (message: string) => void;
+  onClose: () => void;
+}) {
+  const [renameId, setRenameId] = useState("");
+  const [renameValue, setRenameValue] = useState("");
+  const [mergeSource, setMergeSource] = useState("");
+  const [mergeTarget, setMergeTarget] = useState("");
+  const [search, setSearch] = useState("");
+  const [muscle, setMuscle] = useState("全部");
+  const keyword = search.trim().toLocaleLowerCase();
+  const muscleOptions = [
+    "全部",
+    ...new Set(data.exercises.map((e) => e.muscle)),
+  ];
+  const shown = data.exercises
+    .map((exercise, index) => ({ exercise, index }))
+    .filter(
+      ({ exercise }) =>
+        (!keyword ||
+          exercise.name.toLocaleLowerCase().includes(keyword)) &&
+        (muscle === "全部" || exercise.muscle === muscle),
+    );
+  const source = data.exercises.find((e) => e.id === mergeSource);
+  const targets = data.exercises.filter(
+    (e) => e.id !== mergeSource && (!source || e.mode === source.mode),
+  );
+  const submitRename = (exercise: Exercise) => {
+    const name = renameValue.trim();
+    if (!name) {
+      notify("请填写动作名称");
+      return;
+    }
+    if (
+      data.exercises.some(
+        (e) => e.id !== exercise.id && e.mode === exercise.mode && e.name === name,
+      )
+    ) {
+      notify("已有同名同口径动作，可以直接合并它们");
+      return;
+    }
+    update((d) => renameExercise(d, exercise.id, name));
+    setRenameId("");
+    notify("动作已重命名");
+  };
+  const submitMerge = () => {
+    const target = data.exercises.find((e) => e.id === mergeTarget);
+    if (!source || !target || source.id === target.id) return;
+    if (source.mode !== target.mode) {
+      notify("请选择相同负重口径的动作");
+      return;
+    }
+    if (
+      !confirm(
+        `将「${source.name}」合并到「${target.name}」？原动作会被删除，已有训练和模板记录会转到目标动作。`,
+      )
+    )
+      return;
+    update((d) => mergeExercises(d, source.id, target.id));
+    setMergeSource("");
+    setMergeTarget("");
+    notify("动作已合并");
+  };
+  return (
+    <Modal title="动作库管理" wide onClose={onClose}>
+      <div className="sheet-body">
+        <p>
+          重命名会同步已有训练和模板中的动作名称；删除只允许未使用的动作；合并会把重复动作的记录转入同口径动作。
+        </p>
+        <div className="manager-filters">
+          <input
+            className="search"
+            aria-label="搜索动作库"
+            placeholder="搜索动作名称…"
+            value={search}
+            maxLength={100}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <div className="chips">
+            {muscleOptions.map((m) => (
+              <button
+                className={muscle === m ? "chip active" : "chip"}
+                key={m}
+                onClick={() => setMuscle(m)}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="exercise-manager-list">
+          {shown.map(({ exercise, index }) => {
+            const used = exerciseInUse(data, exercise.id);
+            return (
+              <div className="manager-row" key={exercise.id}>
+                {renameId === exercise.id ? (
+                  <form
+                    className="manager-rename"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      submitRename(exercise);
+                    }}
+                  >
+                    <input
+                      aria-label={`重命名${exercise.name}`}
+                      value={renameValue}
+                      maxLength={100}
+                      onChange={(e) => setRenameValue(e.target.value)}
+                      autoFocus
+                    />
+                    <button className="primary compact" type="submit">
+                      保存
+                    </button>
+                    <button
+                      className="text-btn"
+                      type="button"
+                      onClick={() => setRenameId("")}
+                    >
+                      取消
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <div className="manager-title">
+                      <strong>{exercise.name}</strong>
+                      <small>
+                        {exercise.muscle} · {modeName(exercise.mode)}
+                        {used ? " · 已使用" : " · 未使用"}
+                      </small>
+                    </div>
+                    <div className="manager-actions">
+                      <button
+                        className="text-btn"
+                        aria-label={`上移${exercise.name}`}
+                        disabled={index === 0}
+                        onClick={() => update((d) => moveExercise(d, exercise.id, -1))}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        className="text-btn"
+                        aria-label={`下移${exercise.name}`}
+                        disabled={index === data.exercises.length - 1}
+                        onClick={() => update((d) => moveExercise(d, exercise.id, 1))}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        className="text-btn"
+                        onClick={() => {
+                          setRenameId(exercise.id);
+                          setRenameValue(exercise.name);
+                        }}
+                      >
+                        重命名
+                      </button>
+                      <button
+                        className="text-btn danger-text"
+                        disabled={used}
+                        onClick={() => {
+                          if (confirm(`删除动作「${exercise.name}」？`)) {
+                            update((d) => deleteExercise(d, exercise.id));
+                            notify("动作已删除");
+                          }
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+          {!shown.length && (
+            <p className="chart-empty">
+              {data.exercises.length ? "没有匹配的动作。" : "动作库为空。"}
+            </p>
+          )}
+        </div>
+        <section className="manager-merge">
+          <h3>合并重复动作</h3>
+          <p>
+            只合并相同负重口径的动作，历史训练、模板和草稿里的记录会一起转到目标动作。
+          </p>
+          <div className="form-row">
+            <label>
+              重复动作
+              <select
+                value={mergeSource}
+                onChange={(e) => {
+                  setMergeSource(e.target.value);
+                  setMergeTarget("");
+                }}
+              >
+                <option value="">请选择</option>
+                {data.exercises.map((exercise) => (
+                  <option key={exercise.id} value={exercise.id}>
+                    {exercise.name}（{modeName(exercise.mode)} ·{" "}
+                    {exercise.muscle}）
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              合并到
+              <select
+                value={mergeTarget}
+                disabled={!source}
+                onChange={(e) => setMergeTarget(e.target.value)}
+              >
+                <option value="">请选择</option>
+                {targets.map((exercise) => (
+                  <option key={exercise.id} value={exercise.id}>
+                    {exercise.name} · {exercise.muscle}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <button
+            className="outline full"
+            disabled={!source || !mergeTarget}
+            onClick={submitMerge}
+          >
+            合并动作
+          </button>
+        </section>
+      </div>
     </Modal>
   );
 }

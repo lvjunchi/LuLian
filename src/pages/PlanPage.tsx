@@ -2,6 +2,7 @@ import type { AppData, Entry, Workout } from "../domain";
 import { newEntry, newWorkout } from "../domain";
 import { Empty, Icon } from "../components";
 import type { Editor } from "../components";
+import { duplicateTemplate } from "../training";
 
 type Props = {
   data: AppData;
@@ -14,8 +15,26 @@ type Props = {
     templateId?: string,
   ) => void;
   setEditor: (editor: Editor) => void;
+  notify: (message: string) => void;
 };
-export default function PlanPage({ data, update, start, setEditor }: Props) {
+export default function PlanPage({
+  data,
+  update,
+  start,
+  setEditor,
+  notify,
+}: Props) {
+  const moveTemplate = (index: number, delta: number) =>
+    update((d) => {
+      const target = index + delta;
+      if (target < 0 || target >= d.templates.length) return d;
+      const templates = [...d.templates];
+      [templates[index], templates[target]] = [
+        templates[target],
+        templates[index],
+      ];
+      return { ...d, templates };
+    });
   return (
     <>
       <div className="section-head">
@@ -37,11 +56,29 @@ export default function PlanPage({ data, update, start, setEditor }: Props) {
         </button>
       </div>
       {data.templates.length ? (
-        data.templates.map((t) => (
+        data.templates.map((t, index) => (
           <section className="card plan-card" key={t.id}>
             <div className="section-head">
               <h3>{t.name}</h3>
-              <span className="pill">{t.exercises.length} 个动作</span>
+              <div className="template-order">
+                <button
+                  className="icon-btn"
+                  aria-label={`上移模板${t.name}`}
+                  disabled={index === 0}
+                  onClick={() => moveTemplate(index, -1)}
+                >
+                  ↑
+                </button>
+                <button
+                  className="icon-btn"
+                  aria-label={`下移模板${t.name}`}
+                  disabled={index === data.templates.length - 1}
+                  onClick={() => moveTemplate(index, 1)}
+                >
+                  ↓
+                </button>
+                <span className="pill">{t.exercises.length} 个动作</span>
+              </div>
             </div>
             <p>{t.exercises.map((e) => e.name).join(" / ")}</p>
             {t.note && <p className="muted small">{t.note}</p>}
@@ -69,6 +106,27 @@ export default function PlanPage({ data, update, start, setEditor }: Props) {
                 }
               >
                 编辑
+              </button>
+              <button
+                className="text-btn"
+                onClick={() => {
+                  const copy = duplicateTemplate(t);
+                  update((d) => {
+                    const at = d.templates.findIndex((v) => v.id === t.id);
+                    if (at < 0) return d;
+                    return {
+                      ...d,
+                      templates: [
+                        ...d.templates.slice(0, at + 1),
+                        copy,
+                        ...d.templates.slice(at + 1),
+                      ],
+                    };
+                  });
+                  notify(`已复制模板「${t.name}」`);
+                }}
+              >
+                复制
               </button>
               <button
                 className="text-btn danger-text"

@@ -12,10 +12,17 @@ import {
 } from "./domain.ts";
 import {
   applyPreferences,
+  deleteExercise,
+  duplicateTemplate,
   exerciseHistory,
+  exerciseInUse,
   fillReference,
   matchingSet,
+  mergeExercises,
+  moveExercise,
+  personalRecords,
   recentExerciseIds,
+  renameExercise,
   startFromEntries,
   templateChanges,
   templateValues,
@@ -448,7 +455,7 @@ test("v1 migration preserves old notes, original IDs and actual sets without gue
   const legacy = legacyData(data);
   const before = structuredClone(legacy);
   const migrated = validateData(legacy);
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 3);
   assert.equal(migrated.workouts[0].note, "旧训练感受");
   assert.equal(migrated.workouts[0].exercises[0].note, "旧当次备注");
   assert.equal(migrated.workouts[0].exercises[0].pinnedNote, "");
@@ -465,10 +472,152 @@ test("v1 migration preserves old notes, original IDs and actual sets without gue
   assert.equal(
     parseBackup(JSON.stringify({ format: "lulian-backup", data: legacy }))
       .version,
-    2,
+    3,
   );
 });
-test("v2 backups retain preferences and snapshots and reject malformed new fields", () => {
+test("duplicating a template creates independent ids and keeps target values", () => {
+  const { template } = fromTemplate();
+  const copy = duplicateTemplate(template);
+  assert.notEqual(copy.id, template.id);
+  assert.equal(copy.name, "推日 副本");
+  assert.equal(copy.note, template.note);
+  assert.notEqual(copy.exercises[0].id, template.exercises[0].id);
+  assert.ok(
+    copy.exercises[0].sets.every(
+      (s, i) => s.id !== template.exercises[0].sets[i].id && !s.done,
+    ),
+  );
+  assert.deepEqual(
+    copy.exercises[0].sets.map((s) => [s.weight, s.reps, s.kind]),
+    template.exercises[0].sets.map((s) => [s.weight, s.reps, s.kind]),
+  );
+  copy.exercises[0].sets[0].weight = "99";
+  assert.equal(template.exercises[0].sets[0].weight, "20");
+  const longName = { ...template, name: "a".repeat(100) };
+  assert.ok(duplicateTemplate(longName).name.length <= 100);
+});
+test("exercise library supports rename, reorder, delete unused and merge duplicate records", () => {
+  const base = initialData();
+  const target = base.exercises[0];
+  const duplicate = { ...target, id: "duplicate", name: "重复卧推" };
+  const unused = { ...target, id: "unused", name: "未使用动作" };
+  base.exercises.push(duplicate, unused);
+  const workout = newWorkout("训练", [newEntry(duplicate)]);
+  workout.exercises[0].sets[0] = {
+    id: uid(),
+    weight: "50",
+    reps: "8",
+    kind: "normal",
+    done: true,
+  };
+  workout.endedAt = workout.startedAt + 1000;
+  base.workouts = [workout];
+  base.templates = [
+    { id: "template", name: "模板", note: "", exercises: [newEntry(duplicate)] },
+  ];
+  base.draft = newWorkout("草稿", [newEntry(duplicate)]);
+  assert.ok(exerciseInUse(base, "duplicate"));
+  assert.equal(exerciseInUse(base, "unused"), false);
+  const renamed = renameExercise(base, target.id, "  平板卧推  ");
+  assert.equal(
+    renamed.exercises.find((e) => e.id === target.id)!.name,
+    "平板卧推",
+  );
+  const moved = moveExercise(base, "unused", -1);
+  assert.equal(moved.exercises.at(-2)!.id, "unused");
+  assert.deepEqual(moveExercise(base, base.exercises[0].id, -1), base);
+  const deleted = deleteExercise(base, "unused");
+  assert.ok(!deleted.exercises.some((e) => e.id === "unused"));
+  assert.equal(deleteExercise(base, "duplicate"), base);
+  const merged = mergeExercises(base, "duplicate", target.id);
+  assert.ok(!merged.exercises.some((e) => e.id === "duplicate"));
+  for (const entries of [
+    merged.templates[0].exercises,
+    merged.workouts[0].exercises,
+    merged.draft!.exercises,
+  ]) {
+    assert.equal(entries[0].exerciseId, target.id);
+    assert.equal(entries[0].name, target.name);
+    assert.equal(entries[0].mode, target.mode);
+  }
+  assert.doesNotThrow(() => validateData(merged));
+  assert.equal(base.exercises.at(-2)!.id, "duplicate");
+});
+test("personal records summarize best formal sets for weight, bodyweight and assistance", () => {
+  const weightExercise = initialData().exercises[0];
+  const bodyweightExercise = initialData().exercises.find(
+    (e) => e.mode === "bodyweight",
+  )!;
+  const assistedExercise = initialData().exercises.find(
+    (e) => e.mode === "assisted",
+  )!;
+  const weightA = session(
+    "2026-01-01",
+    [
+      row("90", "1", true, "warmup"),
+      row("60", "8"),
+      row("50", "10"),
+    ],
+    weightExercise,
+  );
+  const weightB = session(
+    "2026-01-02",
+    [row("60", "10"), row("55", "12"), row("100", "1", false)],
+    weightExercise,
+  );
+  const weightC = session("2026-01-03", [row("80", "2")], weightExercise);
+  const bodyweightA = session(
+    "2026-01-04",
+    [row("", "12")],
+    bodyweightExercise,
+  );
+  const bodyweightB = session(
+    "2026-01-05",
+    [row("", "10")],
+    bodyweightExercise,
+  );
+  const assistedA = session(
+    "2026-01-06",
+    [row("30", "8")],
+    assistedExercise,
+  );
+  const assistedB = session(
+    "2026-01-07",
+    [row("25", "6")],
+    assistedExercise,
+  );
+  const assistedC = session(
+    "2026-01-08",
+    [row("25", "9"), row("20", "1", false)],
+    assistedExercise,
+  );
+  const history = [
+    weightC,
+    weightA,
+    weightB,
+    bodyweightB,
+    bodyweightA,
+    assistedC,
+    assistedB,
+    assistedA,
+  ];
+  const records = personalRecords(history, [
+    weightExercise,
+    bodyweightExercise,
+    assistedExercise,
+  ]);
+  const byId = new Map(records.map((r) => [r.exerciseId, r]));
+  assert.equal(byId.get(weightExercise.id)!.detail, "80 kg × 2 次");
+  assert.equal(byId.get(weightExercise.id)!.date, "2026-01-03");
+  assert.equal(byId.get(weightExercise.id)!.workoutId, weightC.id);
+  assert.equal(byId.get(bodyweightExercise.id)!.detail, "自重 × 12 次");
+  assert.equal(byId.get(bodyweightExercise.id)!.date, "2026-01-04");
+  assert.equal(byId.get(bodyweightExercise.id)!.workoutId, bodyweightA.id);
+  assert.equal(byId.get(assistedExercise.id)!.detail, "辅助 25 kg × 9 次");
+  assert.equal(byId.get(assistedExercise.id)!.date, "2026-01-08");
+  assert.equal(byId.get(assistedExercise.id)!.workoutId, assistedC.id);
+});
+test("current backups retain preferences and snapshots and reject malformed new fields", () => {
   const { data, workout } = fromTemplate();
   data.draft = workout;
   data.exercises[0].favorite = true;
